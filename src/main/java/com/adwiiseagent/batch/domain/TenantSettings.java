@@ -31,6 +31,10 @@ public class TenantSettings implements Serializable {
     @Column(name = "repository_url", length = 1024)
     private String repositoryUrl;
 
+    /** Local project folder path or folder name for this tenant. */
+    @Column(name = "repository_project_folder", length = 1024)
+    private String repositoryProjectFolder;
+
     @Column(name = "allow_user_registration")
     private Boolean allowUserRegistration;
 
