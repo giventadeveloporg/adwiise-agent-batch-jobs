@@ -134,7 +134,7 @@ public class TenantSettings implements Serializable {
     @Column(name = "country", length = 100)
     private String country;
 
-    @Column(name = "state_province", length = 100)
+    @Column(name = "state_province", length = 255)
     private String stateProvince;
 
     @Column(name = "email", length = 255)
