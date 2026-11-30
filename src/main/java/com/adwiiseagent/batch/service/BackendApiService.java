@@ -363,4 +363,24 @@ public class BackendApiService {
             throw new IllegalStateException("Image search text response was not readable", e);
         }
     }
+
+    /**
+     * Ask the service to copy every connected Calendly account's bookings and mark past appointments COMPLETED.
+     * Returns the service's summary (synced, failed, markedCompleted).
+     */
+    public Map<String, Object> reconcileCalendlyBookings() {
+        String url = backendApiBaseUrl + "/api/profile-booking-integrations/calendly/reconcile-all";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(getJwtToken());
+        ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, new HttpEntity<>("{}", headers), String.class);
+        if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+            throw new IllegalStateException("Calendly reconcile returned " + response.getStatusCode());
+        }
+        try {
+            return objectMapper.readValue(response.getBody(), new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } catch (Exception e) {
+            throw new IllegalStateException("Calendly reconcile response was not readable", e);
+        }
+    }
 }
