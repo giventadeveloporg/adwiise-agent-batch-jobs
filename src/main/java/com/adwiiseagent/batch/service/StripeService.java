@@ -2,11 +2,14 @@ package com.adwiiseagent.batch.service;
 
 import com.adwiiseagent.batch.domain.PaymentProviderConfig;
 import com.adwiiseagent.batch.repository.PaymentProviderConfigRepository;
-import com.stripe.Stripe;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Subscription;
+import com.stripe.net.RequestOptions;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -22,6 +25,11 @@ public class StripeService {
 
     private final PaymentProviderConfigRepository paymentProviderConfigRepository;
     private final EncryptionService encryptionService;
+    // Plain SQL instead of entities, so ddl-auto=update never creates these service-owned tables or columns.
+    private final JdbcTemplate jdbcTemplate;
+
+    @Value("${stripe.platform.secret-key:}")
+    private String platformSecretKey;
 
     /**
      * Retrieve a subscription from Stripe.
@@ -33,19 +41,53 @@ public class StripeService {
      * @throws IllegalArgumentException if Stripe API key is not found for the tenant
      */
     public Subscription retrieveSubscription(String tenantId, String stripeSubscriptionId) throws StripeException {
-        // Get Stripe API key for the tenant
-        String apiKey = getStripeApiKey(tenantId);
-        if (apiKey == null || apiKey.isEmpty()) {
-            throw new IllegalArgumentException("Stripe API key not found for tenant: " + tenantId);
-        }
+        return retrieveSubscription(tenantId, stripeAccountMode(tenantId, stripeSubscriptionId), stripeSubscriptionId);
+    }
 
-        // Set the API key for this request
-        Stripe.apiKey = apiKey;
+    /** Account the membership subscription lives in (membership_subscription.stripe_account_mode); PLATFORM if unknown. */
+    private String stripeAccountMode(String tenantId, String stripeSubscriptionId) {
+        try {
+            return jdbcTemplate
+                .query(
+                    "SELECT stripe_account_mode FROM public.membership_subscription WHERE tenant_id = ? AND stripe_subscription_id = ?",
+                    (rs, i) -> rs.getString(1),
+                    tenantId,
+                    stripeSubscriptionId
+                )
+                .stream()
+                .filter(m -> m != null && !m.isBlank())
+                .findFirst()
+                .orElse("PLATFORM");
+        } catch (DataAccessException e) {
+            log.debug("stripe_account_mode not readable ({}); using PLATFORM", e.getMessage());
+            return "PLATFORM";
+        }
+    }
+
+    /**
+     * Retrieve a subscription from the Stripe account it lives in.
+     *
+     * @param stripeAccountMode PLATFORM (platform key, or the tenant's payment_provider_config key when no
+     *                          platform key is set) or TENANT (the tenant's own membership_stripe_account)
+     */
+    public Subscription retrieveSubscription(String tenantId, String stripeAccountMode, String stripeSubscriptionId)
+        throws StripeException {
+        boolean tenantAccount = "TENANT".equalsIgnoreCase(stripeAccountMode);
+        String apiKey = tenantAccount ? getTenantMembershipApiKey(tenantId) : getPlatformApiKey(tenantId);
+        if (apiKey == null || apiKey.isEmpty()) {
+            throw new IllegalArgumentException(
+                "Stripe API key not found for tenant " + tenantId + " (" + (tenantAccount ? "TENANT" : "PLATFORM") + " account)"
+            );
+        }
 
         log.debug("Retrieving Stripe subscription {} for tenant {}", stripeSubscriptionId, tenantId);
 
         try {
-            Subscription subscription = Subscription.retrieve(stripeSubscriptionId);
+            // Key per request: the global Stripe.apiKey would mix tenants' accounts.
+            Subscription subscription = Subscription.retrieve(
+                stripeSubscriptionId,
+                RequestOptions.builder().setApiKey(apiKey).build()
+            );
             log.debug("Successfully retrieved Stripe subscription {} for tenant {}", stripeSubscriptionId, tenantId);
             return subscription;
         } catch (StripeException e) {
@@ -53,6 +95,40 @@ public class StripeService {
                 stripeSubscriptionId, tenantId, e.getMessage());
             throw e;
         }
+    }
+
+    private String getPlatformApiKey(String tenantId) {
+        if (platformSecretKey != null && !platformSecretKey.isBlank()) {
+            return platformSecretKey;
+        }
+        return getStripeApiKey(tenantId);
+    }
+
+    private String getTenantMembershipApiKey(String tenantId) {
+        java.util.List<String> keys;
+        try {
+            keys = jdbcTemplate.query(
+                "SELECT secret_key_encrypted FROM public.membership_stripe_account WHERE tenant_id = ?",
+                (rs, i) -> rs.getString(1),
+                tenantId
+            );
+        } catch (DataAccessException e) {
+            log.error("Could not read membership Stripe account for tenant {}: {}", tenantId, e.getMessage());
+            return null;
+        }
+        return keys
+            .stream()
+            .filter(k -> k != null && !k.isBlank())
+            .findFirst()
+            .map(k -> {
+                try {
+                    return encryptionService.decrypt(k);
+                } catch (Exception e) {
+                    log.error("Failed to decrypt membership Stripe key for tenant {}: {}", tenantId, e.getMessage());
+                    return null;
+                }
+            })
+            .orElse(null);
     }
 
     /**

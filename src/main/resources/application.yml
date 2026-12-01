@@ -86,6 +86,10 @@ aws:
 # Stripe Configuration (tenant-specific, loaded from database)
 stripe:
   default-api-key: ${STRIPE_DEFAULT_API_KEY:}
+  # Platform account for memberships (membership_subscription.stripe_account_mode = PLATFORM).
+  # Empty = the tenant's payment_provider_config STRIPE row, as before.
+  platform:
+    secret-key: ${STRIPE_PLATFORM_SECRET_KEY:}
 
 # AI engine file-run used by the on-demand retail sample job.
 retail:
