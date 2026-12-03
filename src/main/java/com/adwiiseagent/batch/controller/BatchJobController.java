@@ -18,6 +18,8 @@ import com.adwiiseagent.batch.dto.TicketConfirmationEmailJobRequest;
 import com.adwiiseagent.batch.dto.TicketConfirmationEmailJobResponse;
 import com.adwiiseagent.batch.dto.StripeTicketBatchRefundRequest;
 import com.adwiiseagent.batch.dto.StripeTicketBatchRefundResponse;
+import com.adwiiseagent.batch.dto.EventTicketQrBulkEmailRequest;
+import com.adwiiseagent.batch.dto.EventTicketQrBulkEmailResponse;
 import com.adwiiseagent.batch.dto.DonationEmailJobRequest;
 import com.adwiiseagent.batch.dto.DonationEmailJobResponse;
 import com.adwiiseagent.batch.dto.DonationQrCodeJobRequest;
@@ -37,6 +39,7 @@ import com.adwiiseagent.batch.service.RetailSampleRunService;
 import com.adwiiseagent.batch.service.SearchTextBackfillService;
 import com.adwiiseagent.batch.service.StripeFeesTaxUpdateService;
 import com.adwiiseagent.batch.service.StripeTicketBatchRefundService;
+import com.adwiiseagent.batch.service.EventTicketQrBulkEmailJobService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -68,6 +71,7 @@ public class BatchJobController {
     private final ManualPaymentTicketEmailJobService manualPaymentTicketEmailJobService;
     private final TicketConfirmationEmailJobService ticketConfirmationEmailJobService;
     private final StripeTicketBatchRefundService stripeTicketBatchRefundService;
+    private final EventTicketQrBulkEmailJobService eventTicketQrBulkEmailJobService;
     private final DonationEmailJobService donationEmailJobService;
     private final DonationQrCodeJobService donationQrCodeJobService;
     private final RetailSampleRunService retailSampleRunService;
@@ -557,6 +561,45 @@ public class BatchJobController {
                     .jobId(request != null ? request.getJobId() : null)
                     .status("FAILED")
                     .message("Failed to trigger job: " + e.getMessage())
+                    .build());
+        }
+    }
+
+    /**
+     * Trigger bulk QR ticket email for all COMPLETED (issued) tickets on an event.
+     * Admin tickets list uses this for pre-event / reminder QR blasts.
+     */
+    @PostMapping("/event-ticket-qr-bulk-email")
+    public ResponseEntity<EventTicketQrBulkEmailResponse> triggerEventTicketQrBulkEmail(
+        @Valid @RequestBody EventTicketQrBulkEmailRequest request
+    ) {
+        try {
+            log.info(
+                "Received request to trigger event ticket QR bulk email - jobId: {}, eventId: {}, tenantId: {}",
+                request.getJobId(),
+                request.getEventId(),
+                request.getTenantId()
+            );
+
+            EventTicketQrBulkEmailResponse response = eventTicketQrBulkEmailJobService.trigger(request);
+            if (Boolean.TRUE.equals(response.getSuccess())) {
+                return ResponseEntity.accepted().body(response);
+            }
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+        } catch (Exception e) {
+            log.error("Failed to trigger event ticket QR bulk email job: {}", e.getMessage(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(EventTicketQrBulkEmailResponse.builder()
+                    .success(false)
+                    .status("FAILED")
+                    .jobId(request != null ? request.getJobId() : null)
+                    .eventId(request != null ? request.getEventId() : null)
+                    .tenantId(request != null ? request.getTenantId() : null)
+                    .message("Failed to trigger job: " + e.getMessage())
+                    .processedCount(0L)
+                    .successCount(0L)
+                    .failedCount(0L)
+                    .skippedCount(0L)
                     .build());
         }
     }

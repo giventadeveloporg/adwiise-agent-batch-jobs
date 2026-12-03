@@ -91,35 +91,28 @@ public class TicketConfirmationEmailJobService {
             .build();
     }
 
+    public enum SendOutcome {
+        SENT,
+        SKIPPED_ALREADY_SENT,
+        SKIPPED_UNSUBSCRIBED,
+        FAILED
+    }
+
+    /**
+     * Send (or re-send) a ticket QR email. Used by admin bulk QR email.
+     * Does not skip when confirmation was already sent.
+     */
+    public SendOutcome sendAllowingResend(TicketConfirmationEmailJobRequest request) {
+        return sendInternal(request, false);
+    }
+
     @Async
     public void processAsync(Long executionId, TicketConfirmationEmailJobRequest request) {
         try {
-            Map<String, Object> transaction = firstRow(
-                """
-                SELECT id, tenant_id, event_id, total_amount, final_amount, discount_amount,
-                       transaction_reference, qr_code_image_url, confirmation_sent_at
-                FROM event_ticket_transaction
-                WHERE id = ?
-                """,
-                request.getTicketTransactionId()
-            );
-            if (transaction == null) {
-                completeFailure(executionId, "Ticket transaction " + request.getTicketTransactionId() + " was not found");
-                return;
-            }
-            if (!request.getTenantId().equals(stringValue(transaction.get("tenant_id"))) || !request.getEventId().equals(longValue(transaction.get("event_id")))) {
-                completeFailure(executionId, "Ticket transaction does not match the requested tenant and event");
-                return;
-            }
-
-            ZonedDateTime confirmationSentAt = zonedDateTime(transaction.get("confirmation_sent_at"));
-            if (confirmationSentAt != null && confirmationSentAt.isBefore(ZonedDateTime.now().minusMinutes(2))) {
-                log.info(
-                    "Ticket confirmation for transaction {} was already sent at {}. Skipping a second copy.",
-                    request.getTicketTransactionId(),
-                    confirmationSentAt
-                );
-                batchJobExecutionService.completeJobExecution(
+            SendOutcome outcome = sendInternal(request, true);
+            switch (outcome) {
+                case SENT -> batchJobExecutionService.completeJobExecution(executionId, "COMPLETED", 1L, 1L, 0L, null);
+                case SKIPPED_ALREADY_SENT -> batchJobExecutionService.completeJobExecution(
                     executionId,
                     "COMPLETED",
                     0L,
@@ -127,88 +120,16 @@ public class TicketConfirmationEmailJobService {
                     0L,
                     "Skipped because confirmation was already sent"
                 );
-                return;
-            }
-
-            if (!isSubscribed(request.getRecipientEmail(), request.getTenantId())) {
-                log.info("Recipient {} is unsubscribed for tenant {}. Ticket email was not sent.", request.getRecipientEmail(), request.getTenantId());
-                batchJobExecutionService.completeJobExecution(executionId, "COMPLETED", 1L, 0L, 0L, "Recipient is unsubscribed");
-                return;
-            }
-
-            Map<String, Object> event = firstRow(
-                """
-                SELECT title, start_date, end_date, timezone, location, from_email, email_header_image_url
-                FROM event_details
-                WHERE id = ?
-                """,
-                request.getEventId()
-            );
-            if (event == null) {
-                completeFailure(executionId, "Event " + request.getEventId() + " was not found");
-                return;
-            }
-
-            List<TicketLine> items = loadItems(request.getTicketTransactionId());
-            String tenantId = request.getTenantId();
-            String profilePrefix = activeProfilePrefix();
-            String s3BaseUrl = s3BaseUrl();
-            String headerImageUrl = stringValue(event.get("email_header_image_url"));
-            if (headerImageUrl == null || headerImageUrl.isBlank()) {
-                headerImageUrl = String.format(
-                    "%s/%s/events/tenantId/%s/event-id/%d/tickets/email-templates/email_header_image.jpeg",
-                    s3BaseUrl,
-                    profilePrefix,
-                    tenantId,
-                    request.getEventId()
+                case SKIPPED_UNSUBSCRIBED -> batchJobExecutionService.completeJobExecution(
+                    executionId,
+                    "COMPLETED",
+                    1L,
+                    0L,
+                    0L,
+                    "Recipient is unsubscribed"
                 );
+                case FAILED -> completeFailure(executionId, "Ticket confirmation email failed");
             }
-
-            String unsubscribeLink = unsubscribeLink(request.getEmailHostUrlPrefix(), request.getRecipientEmail());
-            String footerHtml = footerHtml(s3BaseUrl, profilePrefix, tenantId);
-            String ticketNumber = stringValue(transaction.get("transaction_reference"));
-            if (ticketNumber == null || ticketNumber.isBlank()) {
-                ticketNumber = "TKTN" + request.getTicketTransactionId();
-            }
-
-            String html = contentBuilder.build(
-                new TicketConfirmationEmailContent(
-                    headerImageUrl,
-                    stringValue(transaction.get("qr_code_image_url")),
-                    ticketNumber,
-                    stringValue(event.get("title")),
-                    localDate(event.get("start_date")),
-                    localDate(event.get("end_date")),
-                    stringValue(event.get("timezone")),
-                    stringValue(event.get("location")),
-                    decimal(transaction.get("discount_amount")),
-                    decimal(transaction.get("total_amount")),
-                    decimal(transaction.get("final_amount")),
-                    unsubscribeLink,
-                    footerHtml,
-                    items
-                )
-            );
-
-            String fromEmail = stringValue(event.get("from_email"));
-            if (fromEmail == null || fromEmail.isBlank()) {
-                fromEmail = tenantFromEmail(tenantId);
-            }
-            Map<String, String> headers = new HashMap<>();
-            headers.put("List-Unsubscribe", "<mailto:unsubscribe@yourdomain.com>, <" + unsubscribeLink + ">");
-            String eventName = stringValue(event.get("title"));
-            emailService.sendEmail(
-                fromEmail,
-                null,
-                request.getRecipientEmail(),
-                "Your Event Ticket for " + (eventName == null ? "" : eventName),
-                html,
-                true,
-                headers
-            );
-
-            batchJobExecutionService.completeJobExecution(executionId, "COMPLETED", 1L, 1L, 0L, null);
-            log.info("Ticket confirmation email sent for transaction {} to {}", request.getTicketTransactionId(), request.getRecipientEmail());
         } catch (Exception e) {
             log.error("Ticket confirmation email failed for transaction {}: {}", request.getTicketTransactionId(), e.getMessage(), e);
             completeFailure(executionId, e.getMessage());
@@ -217,6 +138,134 @@ public class TicketConfirmationEmailJobService {
             }
             throw new IllegalStateException(e.getMessage(), e);
         }
+    }
+
+    /**
+     * @param skipIfAlreadyConfirmed when true, skips if confirmation_sent_at is older than 2 minutes (purchase flow).
+     *                               when false, always sends (admin bulk / resend).
+     */
+    private SendOutcome sendInternal(TicketConfirmationEmailJobRequest request, boolean skipIfAlreadyConfirmed) {
+        String validationError = validate(request);
+        if (validationError != null) {
+            throw new IllegalArgumentException(validationError);
+        }
+
+        Map<String, Object> transaction = firstRow(
+            """
+            SELECT id, tenant_id, event_id, total_amount, final_amount, discount_amount,
+                   transaction_reference, qr_code_image_url, confirmation_sent_at
+            FROM event_ticket_transaction
+            WHERE id = ?
+            """,
+            request.getTicketTransactionId()
+        );
+        if (transaction == null) {
+            throw new IllegalStateException("Ticket transaction " + request.getTicketTransactionId() + " was not found");
+        }
+        if (
+            !request.getTenantId().equals(stringValue(transaction.get("tenant_id"))) ||
+            !request.getEventId().equals(longValue(transaction.get("event_id")))
+        ) {
+            throw new IllegalStateException("Ticket transaction does not match the requested tenant and event");
+        }
+
+        if (skipIfAlreadyConfirmed) {
+            ZonedDateTime confirmationSentAt = zonedDateTime(transaction.get("confirmation_sent_at"));
+            if (confirmationSentAt != null && confirmationSentAt.isBefore(ZonedDateTime.now().minusMinutes(2))) {
+                log.info(
+                    "Ticket confirmation for transaction {} was already sent at {}. Skipping a second copy.",
+                    request.getTicketTransactionId(),
+                    confirmationSentAt
+                );
+                return SendOutcome.SKIPPED_ALREADY_SENT;
+            }
+        }
+
+        if (!isSubscribed(request.getRecipientEmail(), request.getTenantId())) {
+            log.info(
+                "Recipient {} is unsubscribed for tenant {}. Ticket email was not sent.",
+                request.getRecipientEmail(),
+                request.getTenantId()
+            );
+            return SendOutcome.SKIPPED_UNSUBSCRIBED;
+        }
+
+        Map<String, Object> event = firstRow(
+            """
+            SELECT title, start_date, end_date, timezone, location, from_email, email_header_image_url
+            FROM event_details
+            WHERE id = ?
+            """,
+            request.getEventId()
+        );
+        if (event == null) {
+            throw new IllegalStateException("Event " + request.getEventId() + " was not found");
+        }
+
+        List<TicketLine> items = loadItems(request.getTicketTransactionId());
+        String tenantId = request.getTenantId();
+        String profilePrefix = activeProfilePrefix();
+        String s3BaseUrl = s3BaseUrl();
+        String headerImageUrl = stringValue(event.get("email_header_image_url"));
+        if (headerImageUrl == null || headerImageUrl.isBlank()) {
+            headerImageUrl = String.format(
+                "%s/%s/events/tenantId/%s/event-id/%d/tickets/email-templates/email_header_image.jpeg",
+                s3BaseUrl,
+                profilePrefix,
+                tenantId,
+                request.getEventId()
+            );
+        }
+
+        String unsubscribeLink = unsubscribeLink(request.getEmailHostUrlPrefix(), request.getRecipientEmail());
+        String footerHtml = footerHtml(s3BaseUrl, profilePrefix, tenantId);
+        String ticketNumber = stringValue(transaction.get("transaction_reference"));
+        if (ticketNumber == null || ticketNumber.isBlank()) {
+            ticketNumber = "TKTN" + request.getTicketTransactionId();
+        }
+
+        String html = contentBuilder.build(
+            new TicketConfirmationEmailContent(
+                headerImageUrl,
+                stringValue(transaction.get("qr_code_image_url")),
+                ticketNumber,
+                stringValue(event.get("title")),
+                localDate(event.get("start_date")),
+                localDate(event.get("end_date")),
+                stringValue(event.get("timezone")),
+                stringValue(event.get("location")),
+                decimal(transaction.get("discount_amount")),
+                decimal(transaction.get("total_amount")),
+                decimal(transaction.get("final_amount")),
+                unsubscribeLink,
+                footerHtml,
+                items
+            )
+        );
+
+        String fromEmail = stringValue(event.get("from_email"));
+        if (fromEmail == null || fromEmail.isBlank()) {
+            fromEmail = tenantFromEmail(tenantId);
+        }
+        Map<String, String> headers = new HashMap<>();
+        headers.put("List-Unsubscribe", "<mailto:unsubscribe@yourdomain.com>, <" + unsubscribeLink + ">");
+        String eventName = stringValue(event.get("title"));
+        emailService.sendEmail(
+            fromEmail,
+            null,
+            request.getRecipientEmail(),
+            "Your Event Ticket for " + (eventName == null ? "" : eventName),
+            html,
+            true,
+            headers
+        );
+
+        log.info(
+            "Ticket confirmation email sent for transaction {} to {}",
+            request.getTicketTransactionId(),
+            request.getRecipientEmail()
+        );
+        return SendOutcome.SENT;
     }
 
     private String validate(TicketConfirmationEmailJobRequest request) {
