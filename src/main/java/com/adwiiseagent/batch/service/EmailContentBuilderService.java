@@ -558,14 +558,17 @@ public class EmailContentBuilderService {
         if (request.getPaymentHandle() != null || request.getPaymentInstructions() != null) {
             fullHtml.append("<h2 style='color: #1f4c8f;'>Payment Instructions</h2>");
             fullHtml.append("<div style='background-color: #f8f9fa; padding: 15px; border-radius: 8px; margin: 20px 0;'>");
-            fullHtml.append("<p><strong>Please send payment via ").append(escapeHtml(request.getPaymentMethod())).append(":</strong></p>");
+            boolean isCheck = "CHECK".equals(request.getPaymentMethod());
+            fullHtml.append("<p><strong>Please send payment via ").append(escapeHtml(manualPaymentMethodLabel(request.getPaymentMethod()))).append(":</strong></p>");
             fullHtml.append("<ul>");
             if (request.getPaymentHandle() != null && !request.getPaymentHandle().isEmpty()) {
-                fullHtml.append("<li><strong>Recipient:</strong> ").append(escapeHtml(request.getPaymentHandle())).append("</li>");
+                fullHtml.append("<li><strong>").append(isCheck ? "Mail or hand in to:" : "Send to:").append("</strong> ")
+                    .append(escapeHtml(request.getPaymentHandle())).append("</li>");
             }
             fullHtml.append("<li><strong>Amount:</strong> $").append(escapeHtml(request.getAmount().toString())).append("</li>");
             if (request.getPaymentInstructions() != null && !request.getPaymentInstructions().isEmpty()) {
-                fullHtml.append("<li><strong>Memo/Note:</strong> ").append(escapeHtml(request.getPaymentInstructions())).append("</li>");
+                // Pay-to name (for example "Make check payable to: ...") and any organizer instructions.
+                fullHtml.append("<li><strong>Instructions:</strong> ").append(escapeHtml(request.getPaymentInstructions())).append("</li>");
             }
             fullHtml.append("</ul>");
             fullHtml.append("</div>");
@@ -1086,6 +1089,29 @@ public class EmailContentBuilderService {
         String footerHtml = getTenantEmailFooterHtml(tenantId);
         if (footerHtml != null && !footerHtml.isEmpty()) {
             fullHtml.append("<div>").append(footerHtml).append("</div>");
+        }
+    }
+
+    /** Buyer-facing name for a manual payment method code, for example ZELLE_MANUAL to Zelle. */
+    private static String manualPaymentMethodLabel(String code) {
+        if (code == null) {
+            return "the selected method";
+        }
+        switch (code) {
+            case "ZELLE_MANUAL":
+                return "Zelle";
+            case "VENMO_MANUAL":
+                return "Venmo";
+            case "CASH_APP_MANUAL":
+                return "Cash App";
+            case "CASH":
+                return "Cash";
+            case "CHECK":
+                return "Check";
+            case "OTHER_MANUAL":
+                return "Other";
+            default:
+                return code;
         }
     }
 }
