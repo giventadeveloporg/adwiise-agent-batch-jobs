@@ -383,4 +383,36 @@ public class BackendApiService {
             throw new IllegalStateException("Calendly reconcile response was not readable", e);
         }
     }
+
+    /**
+     * CONFIRMED facility bookings with startAt in [from, to] for reminder emails.
+     */
+    @SuppressWarnings("unchecked")
+    public java.util.List<Map<String, Object>> listFacilityBookingsForReminder(String fromIso, String toIso) {
+        String url =
+            backendApiBaseUrl +
+            "/api/facility-bookings?status.equals=CONFIRMED&startAt.greaterThanOrEqual=" +
+            fromIso +
+            "&startAt.lessThanOrEqual=" +
+            toIso +
+            "&size=200&sort=startAt,asc";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(getJwtToken());
+        ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+            throw new IllegalStateException("Facility bookings list returned " + response.getStatusCode());
+        }
+        try {
+            Object parsed = objectMapper.readValue(response.getBody(), Object.class);
+            if (parsed instanceof java.util.List<?> list) {
+                return (java.util.List<Map<String, Object>>) list;
+            }
+            if (parsed instanceof Map<?, ?> map && map.get("content") instanceof java.util.List<?> content) {
+                return (java.util.List<Map<String, Object>>) content;
+            }
+            return java.util.List.of();
+        } catch (Exception e) {
+            throw new IllegalStateException("Facility bookings list response was not readable", e);
+        }
+    }
 }
