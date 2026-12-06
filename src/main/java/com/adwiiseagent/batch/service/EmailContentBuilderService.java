@@ -133,9 +133,7 @@ public class EmailContentBuilderService {
 
         if (!templateHasFooter) {
             String tenantFooterHtml = getTenantEmailFooterHtml(tenantIdForFallback);
-            if (tenantFooterHtml != null && !tenantFooterHtml.isEmpty()) {
-                fullHtml.append("<div>").append(tenantFooterHtml).append("</div>");
-            }
+            appendFullWidthTenantFooter(fullHtml, tenantFooterHtml);
         }
 
         fullHtml.append("</body></html>");
@@ -236,14 +234,134 @@ public class EmailContentBuilderService {
     }
 
     /**
-     * Resolve header image for event-scoped emails: event header first, then tenant header.
+     * Event media flagged as email header image (flyer/header upload on the event).
+     */
+    public String getEventMediaEmailHeaderImageUrl(Long eventId) {
+        return getEventMediaFileUrlByFlag(eventId, "is_email_header_image");
+    }
+
+    /** Event media flagged as event flyer. */
+    public String getEventFlyerImageUrl(Long eventId) {
+        return getEventMediaFileUrlByFlag(eventId, "event_flyer");
+    }
+
+    private String getEventMediaFileUrlByFlag(Long eventId, String booleanColumn) {
+        if (eventId == null || booleanColumn == null || booleanColumn.isBlank()) {
+            return "";
+        }
+        // Whitelist column names to avoid SQL injection via identifiers
+        if (!"is_email_header_image".equals(booleanColumn)
+            && !"event_flyer".equals(booleanColumn)
+            && !"is_hero_image".equals(booleanColumn)) {
+            return "";
+        }
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT file_url FROM event_media WHERE event_id = ? AND COALESCE("
+                    + booleanColumn
+                    + ", false) = true AND file_url IS NOT NULL AND btrim(file_url) <> '' ORDER BY id ASC LIMIT 1",
+                eventId
+            );
+            if (rows.isEmpty()) {
+                return "";
+            }
+            Object value = rows.get(0).get("file_url");
+            if (value == null) {
+                return "";
+            }
+            String url = String.valueOf(value).trim();
+            return url.isEmpty() ? "" : url;
+        } catch (Exception e) {
+            log.error("Error getting event media ({}) for event {}: {}", booleanColumn, eventId, e.getMessage(), e);
+            return "";
+        }
+    }
+
+    /**
+     * Resolve header image for event-scoped emails using only real stored URLs
+     * (no invented convention S3 paths that 404).
+     * Order: event_details → is_email_header_image → event_flyer → tenant settings.
      */
     public String resolveEventOrTenantEmailHeaderImageUrl(Long eventId, String tenantId) {
         String eventHeader = getEventEmailHeaderImageUrl(eventId);
         if (eventHeader != null && !eventHeader.isEmpty()) {
             return eventHeader;
         }
+        String mediaHeader = getEventMediaEmailHeaderImageUrl(eventId);
+        if (mediaHeader != null && !mediaHeader.isEmpty()) {
+            return mediaHeader;
+        }
+        String flyer = getEventFlyerImageUrl(eventId);
+        if (flyer != null && !flyer.isEmpty()) {
+            return flyer;
+        }
         return getTenantEmailHeaderImageUrl(tenantId);
+    }
+
+    /**
+     * Facility space header, then tenant email header.
+     */
+    public String resolveFacilityOrTenantEmailHeaderImageUrl(Long facilitySpaceId, String tenantId) {
+        if (facilitySpaceId != null) {
+            try {
+                List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT email_header_image_url FROM facility_space WHERE id = ?",
+                    facilitySpaceId
+                );
+                if (!rows.isEmpty()) {
+                    Object value = rows.get(0).get("email_header_image_url");
+                    if (value != null) {
+                        String url = String.valueOf(value).trim();
+                        if (!url.isEmpty()) {
+                            return url;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.error("Error getting facility space email header for space {}: {}",
+                    facilitySpaceId, e.getMessage(), e);
+            }
+        }
+        return getTenantEmailHeaderImageUrl(tenantId);
+    }
+
+    /** Full-bleed header image for transactional emails (edge-to-edge width). */
+    public void appendFullBleedHeaderImage(StringBuilder fullHtml, String headerImageUrl) {
+        if (headerImageUrl == null || headerImageUrl.isEmpty()) {
+            return;
+        }
+        fullHtml.append("<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"width:100%;border-collapse:collapse;margin:0 0 20px 0;\">")
+            .append("<tr><td style=\"padding:0;margin:0;width:100%;\">")
+            .append("<img src=\"")
+            .append(escapeHtml(headerImageUrl))
+            .append("\" alt=\"Header\" style=\"display:block;width:100%;max-width:100%;height:auto;border:0;\" />")
+            .append("</td></tr></table>");
+    }
+
+    /** Full-width wrapper so tenant footer HTML spans the email viewport. */
+    public void appendFullWidthTenantFooter(StringBuilder fullHtml, String footerHtml) {
+        if (footerHtml == null || footerHtml.isEmpty()) {
+            return;
+        }
+        fullHtml.append("<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"width:100%;border-collapse:collapse;\">")
+            .append("<tr><td style=\"padding:0;margin:0;width:100%;\">")
+            .append(footerHtml)
+            .append("</td></tr></table>");
+    }
+
+    /**
+     * Wrap an inner HTML body fragment with optional full-bleed header and tenant footer.
+     */
+    public String wrapTransactionalEmailHtml(String headerImageUrl, String bodyInnerHtml, String tenantId) {
+        StringBuilder fullHtml = new StringBuilder();
+        fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
+        appendFullBleedHeaderImage(fullHtml, headerImageUrl);
+        fullHtml.append("<div style='max-width: 600px; margin: 0 auto; padding: 20px; font-family: Arial, sans-serif; line-height: 1.6; color: #333;'>");
+        fullHtml.append(bodyInnerHtml != null ? bodyInnerHtml : "");
+        fullHtml.append("</div>");
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
+        fullHtml.append("</body></html>");
+        return fullHtml.toString();
     }
 
     /**
@@ -324,6 +442,57 @@ public class EmailContentBuilderService {
         }
     }
 
+    /** Contact emails: centered logo/header, capped at 200px (not full-bleed). */
+    private static final int CONTACT_EMAIL_HEADER_MAX_PX = 200;
+
+    /**
+     * Contact-form emails only: prefer emailHeaderImageUrl, else logoImageUrl.
+     * Does not affect other transactional builders.
+     */
+    private String resolveContactEmailHeaderImageUrl(String tenantId) {
+        String headerImageUrl = getTenantEmailHeaderImageUrl(tenantId);
+        if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
+            return headerImageUrl;
+        }
+        if (tenantId == null || tenantId.isEmpty()) {
+            return "";
+        }
+        try {
+            return tenantSettingsRepository
+                .findByTenantId(tenantId)
+                .map(tenantSettings -> {
+                    String logoImageUrl = tenantSettings.getLogoImageUrl();
+                    return logoImageUrl != null && !logoImageUrl.isEmpty() ? logoImageUrl : "";
+                })
+                .orElse("");
+        } catch (Exception e) {
+            log.error("Error resolving contact email header/logo for tenant {}: {}", tenantId, e.getMessage(), e);
+            return "";
+        }
+    }
+
+    /**
+     * Contact-form only: centered logo/header at a standard email size (max 200px).
+     * Do not use appendFullBleedHeaderImage here — logos were filling half the message.
+     */
+    private void appendContactEmailHeaderImage(StringBuilder fullHtml, String headerImageUrl) {
+        if (headerImageUrl == null || headerImageUrl.isEmpty()) {
+            return;
+        }
+        String size = String.valueOf(CONTACT_EMAIL_HEADER_MAX_PX);
+        fullHtml.append("<div style=\"text-align:center;margin:0 0 20px 0;padding:16px 0 0 0;\">")
+            .append("<img src=\"")
+            .append(escapeHtml(headerImageUrl))
+            .append("\" alt=\"Logo\" width=\"")
+            .append(size)
+            .append("\" style=\"display:inline-block;max-width:")
+            .append(size)
+            .append("px;max-height:")
+            .append(size)
+            .append("px;width:auto;height:auto;border:0;\" />")
+            .append("</div>");
+    }
+
     /**
      * Build HTML body for the main contact form email using tenant branding.
      */
@@ -333,18 +502,10 @@ public class EmailContentBuilderService {
         StringBuilder fullHtml = new StringBuilder();
         fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
 
-        // Header image
-        String headerImageUrl = getTenantEmailHeaderImageUrl(tenantId);
-        if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
-            fullHtml.append("<div style='text-align: center; margin-bottom: 20px;'>")
-                .append("<img src='")
-                .append(headerImageUrl)
-                .append("' alt='Header' style='max-width: 100%; height: auto;' />")
-                .append("</div>");
-        }
+        appendContactEmailHeaderImage(fullHtml, resolveContactEmailHeaderImageUrl(tenantId));
 
         // Body content
-        fullHtml.append("<div>");
+        fullHtml.append("<div style='max-width: 600px; margin: 0 auto; padding: 20px; font-family: Arial, sans-serif; line-height: 1.6; color: #333;'>");
         fullHtml.append("<p><strong>New contact form submission</strong></p>");
         fullHtml.append("<p><strong>Name:</strong> ")
             .append(escapeHtml(request.getFirstName()))
@@ -359,11 +520,8 @@ public class EmailContentBuilderService {
             .append("</p>");
         fullHtml.append("</div>");
 
-        // Footer HTML
-        String footerHtml = getTenantEmailFooterHtml(tenantId);
-        if (footerHtml != null && !footerHtml.isEmpty()) {
-            fullHtml.append("<div>").append(footerHtml).append("</div>");
-        }
+        // Footer HTML from tenant_settings.emailFooterHtmlUrl (+ {{LOGO_URL}})
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
 
         fullHtml.append("</body></html>");
         return fullHtml.toString();
@@ -378,18 +536,10 @@ public class EmailContentBuilderService {
         StringBuilder fullHtml = new StringBuilder();
         fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
 
-        // Header image
-        String headerImageUrl = getTenantEmailHeaderImageUrl(tenantId);
-        if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
-            fullHtml.append("<div style='text-align: center; margin-bottom: 20px;'>")
-                .append("<img src='")
-                .append(headerImageUrl)
-                .append("' alt='Header' style='max-width: 100%; height: auto;' />")
-                .append("</div>");
-        }
+        appendContactEmailHeaderImage(fullHtml, resolveContactEmailHeaderImageUrl(tenantId));
 
         // Body content
-        fullHtml.append("<div>");
+        fullHtml.append("<div style='max-width: 600px; margin: 0 auto; padding: 20px; font-family: Arial, sans-serif; line-height: 1.6; color: #333;'>");
         fullHtml.append("<p>Dear ")
             .append(escapeHtml(request.getFirstName()))
             .append(" ")
@@ -405,11 +555,8 @@ public class EmailContentBuilderService {
             .append("</p>");
         fullHtml.append("</div>");
 
-        // Footer HTML
-        String footerHtml = getTenantEmailFooterHtml(tenantId);
-        if (footerHtml != null && !footerHtml.isEmpty()) {
-            fullHtml.append("<div>").append(footerHtml).append("</div>");
-        }
+        // Footer HTML from tenant_settings.emailFooterHtmlUrl (+ {{LOGO_URL}})
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
 
         fullHtml.append("</body></html>");
         return fullHtml.toString();
@@ -536,15 +683,11 @@ public class EmailContentBuilderService {
         StringBuilder fullHtml = new StringBuilder();
         fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
 
-        // Header image: prefer event flyer/header, then tenant fallback
-        String headerImageUrl = resolveEventOrTenantEmailHeaderImageUrl(request.getEventId(), tenantId);
-        if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
-            fullHtml.append("<div style='text-align: center; margin-bottom: 20px;'>")
-                .append("<img src='")
-                .append(headerImageUrl)
-                .append("' alt='Header' style='max-width: 100%; height: auto;' />")
-                .append("</div>");
-        }
+        // Header image: event → media flyer flag → convention S3 → tenant (full-bleed)
+        appendFullBleedHeaderImage(
+            fullHtml,
+            resolveEventOrTenantEmailHeaderImageUrl(request.getEventId(), tenantId)
+        );
 
         // Body content
         fullHtml.append("<div style='max-width: 600px; margin: 0 auto; padding: 20px; font-family: Arial, sans-serif; line-height: 1.6; color: #333;'>");
@@ -658,11 +801,7 @@ public class EmailContentBuilderService {
 
         fullHtml.append("</div>");
 
-        // Footer HTML
-        String footerHtml = getTenantEmailFooterHtml(tenantId);
-        if (footerHtml != null && !footerHtml.isEmpty()) {
-            fullHtml.append("<div>").append(footerHtml).append("</div>");
-        }
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
 
         fullHtml.append("</body></html>");
         return fullHtml.toString();
@@ -678,15 +817,10 @@ public class EmailContentBuilderService {
         StringBuilder fullHtml = new StringBuilder();
         fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
 
-        // Header image: prefer event flyer/header, then tenant fallback
-        String headerImageUrl = resolveEventOrTenantEmailHeaderImageUrl(request.getEventId(), tenantId);
-        if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
-            fullHtml.append("<div style='text-align: center; margin-bottom: 20px;'>")
-                .append("<img src='")
-                .append(headerImageUrl)
-                .append("' alt='Header' style='max-width: 100%; height: auto;' />")
-                .append("</div>");
-        }
+        appendFullBleedHeaderImage(
+            fullHtml,
+            resolveEventOrTenantEmailHeaderImageUrl(request.getEventId(), tenantId)
+        );
 
         // Body content
         fullHtml.append("<div style='max-width: 600px; margin: 0 auto; padding: 20px; font-family: Arial, sans-serif; line-height: 1.6; color: #333;'>");
@@ -820,11 +954,7 @@ public class EmailContentBuilderService {
 
         fullHtml.append("</div>");
 
-        // Footer HTML
-        String footerHtml = getTenantEmailFooterHtml(tenantId);
-        if (footerHtml != null && !footerHtml.isEmpty()) {
-            fullHtml.append("<div>").append(footerHtml).append("</div>");
-        }
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
 
         fullHtml.append("</body></html>");
         return fullHtml.toString();
@@ -929,10 +1059,7 @@ public class EmailContentBuilderService {
         fullHtml.append("</div>");
 
         // Footer HTML
-        String footerHtml = getTenantEmailFooterHtml(tenantId);
-        if (footerHtml != null && !footerHtml.isEmpty()) {
-            fullHtml.append("<div>").append(footerHtml).append("</div>");
-        }
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
 
         fullHtml.append("</body></html>");
         return fullHtml.toString();
@@ -1154,10 +1281,7 @@ public class EmailContentBuilderService {
     }
 
     private void appendTenantFooter(StringBuilder fullHtml, String tenantId) {
-        String footerHtml = getTenantEmailFooterHtml(tenantId);
-        if (footerHtml != null && !footerHtml.isEmpty()) {
-            fullHtml.append("<div>").append(footerHtml).append("</div>");
-        }
+        appendFullWidthTenantFooter(fullHtml, getTenantEmailFooterHtml(tenantId));
     }
 
     /** Buyer-facing name for a manual payment method code, for example ZELLE_MANUAL to Zelle. */

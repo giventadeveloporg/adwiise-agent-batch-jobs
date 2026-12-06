@@ -21,6 +21,7 @@ public class FacilityBookingNotificationEmailJobService {
     private final BatchJobExecutionService batchJobExecutionService;
     private final TenantEmailAddressRepository tenantEmailAddressRepository;
     private final EmailService emailService;
+    private final EmailContentBuilderService emailContentBuilderService;
 
     @Value("${aws.ses.from-email:}")
     private String configuredSesFromEmail;
@@ -107,53 +108,62 @@ public class FacilityBookingNotificationEmailJobService {
     }
 
     private String bodyHtml(FacilityBookingNotificationEmailJobRequest request) {
-        return (
-            "<html><body style='font-family:sans-serif'>" +
-            "<h2>Facility booking update</h2>" +
-            "<p><strong>Event:</strong> " +
-            esc(request.getEventType()) +
-            "</p>" +
-            "<p><strong>Status:</strong> " +
-            esc(request.getStatus()) +
-            "</p>" +
-            "<p><strong>Requester:</strong> " +
-            esc(request.getRequesterName()) +
-            " &lt;" +
-            esc(request.getRequesterEmail()) +
-            "&gt;</p>" +
-            "<p><strong>Organization:</strong> " +
-            esc(request.getOrganizationName()) +
-            "</p>" +
-            "<p><strong>Space:</strong> " +
-            (request.getSpaceName() != null && !request.getSpaceName().isBlank()
-                ? esc(request.getSpaceName())
-                : ("#" + request.getFacilitySpaceId())) +
-            "</p>" +
-            (request.getSpaceAddressText() != null && !request.getSpaceAddressText().isBlank()
-                ? "<p><strong>Location:</strong> " + esc(request.getSpaceAddressText().trim()) + "</p>"
-                : "") +
-            "<p><strong>When:</strong> " +
-            esc(request.getStartAt()) +
-            " → " +
-            esc(request.getEndAt()) +
-            "</p>" +
-            "<p><strong>Purpose:</strong> " +
-            esc(request.getPurpose()) +
-            "</p>" +
-            (!blank(request.getManualPaymentMethodType())
-                ? "<p><strong>Payment method:</strong> " +
-                    esc(manualPaymentMethodLabel(request.getManualPaymentMethodType())) +
-                    "</p>"
-                : "") +
-            "<p><strong>Quote / Deposit:</strong> " +
-            request.getQuotedAmount() +
-            " / " +
-            request.getDepositAmount() +
-            " " +
-            esc(request.getCurrency()) +
-            "</p>" +
-            "</body></html>"
+        StringBuilder inner = new StringBuilder();
+        inner
+            .append("<h2>Facility booking update</h2>")
+            .append("<p><strong>Event:</strong> ")
+            .append(esc(request.getEventType()))
+            .append("</p>")
+            .append("<p><strong>Status:</strong> ")
+            .append(esc(request.getStatus()))
+            .append("</p>")
+            .append("<p><strong>Requester:</strong> ")
+            .append(esc(request.getRequesterName()))
+            .append(" &lt;")
+            .append(esc(request.getRequesterEmail()))
+            .append("&gt;</p>")
+            .append("<p><strong>Organization:</strong> ")
+            .append(esc(request.getOrganizationName()))
+            .append("</p>")
+            .append("<p><strong>Space:</strong> ")
+            .append(
+                request.getSpaceName() != null && !request.getSpaceName().isBlank()
+                    ? esc(request.getSpaceName())
+                    : ("#" + request.getFacilitySpaceId())
+            )
+            .append("</p>");
+        if (request.getSpaceAddressText() != null && !request.getSpaceAddressText().isBlank()) {
+            inner.append("<p><strong>Location:</strong> ").append(esc(request.getSpaceAddressText().trim())).append("</p>");
+        }
+        inner
+            .append("<p><strong>When:</strong> ")
+            .append(esc(request.getStartAt()))
+            .append(" → ")
+            .append(esc(request.getEndAt()))
+            .append("</p>")
+            .append("<p><strong>Purpose:</strong> ")
+            .append(esc(request.getPurpose()))
+            .append("</p>");
+        if (!blank(request.getManualPaymentMethodType())) {
+            inner
+                .append("<p><strong>Payment method:</strong> ")
+                .append(esc(manualPaymentMethodLabel(request.getManualPaymentMethodType())))
+                .append("</p>");
+        }
+        inner
+            .append("<p><strong>Quote / Deposit:</strong> ")
+            .append(request.getQuotedAmount())
+            .append(" / ")
+            .append(request.getDepositAmount())
+            .append(" ")
+            .append(esc(request.getCurrency()))
+            .append("</p>");
+
+        String headerUrl = emailContentBuilderService.resolveFacilityOrTenantEmailHeaderImageUrl(
+            request.getFacilitySpaceId(),
+            request.getTenantId()
         );
+        return emailContentBuilderService.wrapTransactionalEmailHtml(headerUrl, inner.toString(), request.getTenantId());
     }
 
     private static String manualPaymentMethodLabel(String code) {

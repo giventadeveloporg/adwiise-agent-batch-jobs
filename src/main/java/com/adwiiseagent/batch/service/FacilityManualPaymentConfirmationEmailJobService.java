@@ -25,6 +25,7 @@ public class FacilityManualPaymentConfirmationEmailJobService {
     private final BatchJobExecutionService batchJobExecutionService;
     private final TenantEmailAddressRepository tenantEmailAddressRepository;
     private final EmailService emailService;
+    private final EmailContentBuilderService emailContentBuilderService;
 
     public ManualPaymentConfirmationEmailJobResponse trigger(FacilityManualPaymentConfirmationEmailJobRequest request) {
         if (request.getTenantId() == null || request.getTenantId().isBlank()) {
@@ -116,7 +117,6 @@ public class FacilityManualPaymentConfirmationEmailJobService {
         String methodLabel = manualPaymentMethodLabel(request.getPaymentMethod());
         String amountText = formatAmount(request.getAmount(), request.getCurrency());
         StringBuilder sb = new StringBuilder();
-        sb.append("<html><body style=\"font-family:Arial,sans-serif;color:#222;line-height:1.5\">");
         sb.append("<p>Hello ").append(escape(name)).append(",</p>");
         sb.append("<p>We received your facility deposit payment request <strong>")
             .append(escape(ref))
@@ -149,8 +149,13 @@ public class FacilityManualPaymentConfirmationEmailJobService {
         sb.append("<p>Please send payment via <strong>")
             .append(escape(methodLabel))
             .append("</strong> using the details above. After you send payment, an organizer will mark it received and confirm your booking.</p>");
-        sb.append("<p>Thank you.</p></body></html>");
-        return sb.toString();
+        sb.append("<p>Thank you.</p>");
+
+        String headerUrl = emailContentBuilderService.resolveFacilityOrTenantEmailHeaderImageUrl(
+            request.getFacilitySpaceId(),
+            request.getTenantId()
+        );
+        return emailContentBuilderService.wrapTransactionalEmailHtml(headerUrl, sb.toString(), request.getTenantId());
     }
 
     private static String formatAmount(java.math.BigDecimal amount, String currency) {
