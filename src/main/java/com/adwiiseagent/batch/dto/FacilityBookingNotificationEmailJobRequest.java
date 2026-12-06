@@ -27,6 +27,8 @@ public class FacilityBookingNotificationEmailJobRequest {
     private String organizationName;
     private String purpose;
     private Long facilitySpaceId;
+    private String spaceName;
+    private String spaceAddressText;
     private String status;
     private Object quotedAmount;
     private Object depositAmount;
@@ -34,4 +36,7 @@ public class FacilityBookingNotificationEmailJobRequest {
     private String startAt;
     private String endAt;
     private String toEmail;
+
+    /** Optional offline method chosen at booking create (ZELLE_MANUAL, VENMO_MANUAL, …). */
+    private String manualPaymentMethodType;
 }

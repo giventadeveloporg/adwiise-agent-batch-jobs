@@ -91,6 +91,11 @@ public class BatchJobMonitoringService {
         jobs.add(configuredJob("EMAIL_BATCH", "email", "Batch email processing job"));
         jobs.add(configuredJob("STRIPE_FEES_TAX_UPDATE", "stripe-fees-tax", "Stripe fees/tax update job"));
         jobs.add(configuredJob("MANUAL_PAYMENT_SUMMARY", "manual-payment-summary", "Manual payment summary aggregation"));
+        jobs.add(configuredJob(
+            "FACILITY_BOOKING_REMINDER",
+            "facility-booking-reminder",
+            "Daily facility booking reminder emails (CONFIRMED bookings in next 24–48h)"
+        ));
 
         // Official-document planned jobs (disabled by default — scaffold / dry-run only)
         jobs.add(configuredJob(
@@ -112,6 +117,10 @@ public class BatchJobMonitoringService {
         jobs.add(onDemandJob("CONTACT_FORM_EMAIL", "On-demand contact form email batch job"));
         jobs.add(onDemandJob("PROMOTION_TEST_EMAIL", "On-demand promotion test email job"));
         jobs.add(onDemandJob("MANUAL_PAYMENT_CONFIRMATION_EMAIL", "On-demand manual payment confirmation email job"));
+        jobs.add(onDemandJob(
+            "FACILITY_MANUAL_PAYMENT_CONFIRMATION_EMAIL",
+            "On-demand facility manual payment (deposit) confirmation email job"
+        ));
         jobs.add(onDemandJob("MANUAL_PAYMENT_TICKET_EMAIL", "On-demand manual payment ticket email job"));
         jobs.add(onDemandJob("TICKET_CONFIRMATION_EMAIL", "On-demand paid ticket QR confirmation email job"));
         jobs.add(onDemandJob("EVENT_TICKET_QR_BULK_EMAIL", "On-demand bulk QR ticket email for an event"));

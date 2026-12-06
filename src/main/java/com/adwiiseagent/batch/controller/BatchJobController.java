@@ -12,6 +12,7 @@ import com.adwiiseagent.batch.dto.ManualPaymentSummaryJobRequest;
 import com.adwiiseagent.batch.dto.ManualPaymentSummaryJobResponse;
 import com.adwiiseagent.batch.dto.ManualPaymentConfirmationEmailJobRequest;
 import com.adwiiseagent.batch.dto.ManualPaymentConfirmationEmailJobResponse;
+import com.adwiiseagent.batch.dto.FacilityManualPaymentConfirmationEmailJobRequest;
 import com.adwiiseagent.batch.dto.ManualPaymentTicketEmailJobRequest;
 import com.adwiiseagent.batch.dto.ManualPaymentTicketEmailJobResponse;
 import com.adwiiseagent.batch.dto.TicketConfirmationEmailJobRequest;
@@ -31,6 +32,7 @@ import com.adwiiseagent.batch.service.DonationQrCodeJobService;
 import com.adwiiseagent.batch.service.ContactFormEmailJobService;
 import com.adwiiseagent.batch.service.ManualPaymentSummaryJobService;
 import com.adwiiseagent.batch.service.ManualPaymentConfirmationEmailJobService;
+import com.adwiiseagent.batch.service.FacilityManualPaymentConfirmationEmailJobService;
 import com.adwiiseagent.batch.service.ManualPaymentTicketEmailJobService;
 import com.adwiiseagent.batch.service.TicketConfirmationEmailJobService;
 import com.adwiiseagent.batch.dto.RetailSampleRunRequest;
@@ -68,6 +70,7 @@ public class BatchJobController {
     private final PromotionTestEmailJobService promotionTestEmailJobService;
     private final ManualPaymentSummaryJobService manualPaymentSummaryJobService;
     private final ManualPaymentConfirmationEmailJobService manualPaymentConfirmationEmailJobService;
+    private final FacilityManualPaymentConfirmationEmailJobService facilityManualPaymentConfirmationEmailJobService;
     private final ManualPaymentTicketEmailJobService manualPaymentTicketEmailJobService;
     private final TicketConfirmationEmailJobService ticketConfirmationEmailJobService;
     private final StripeTicketBatchRefundService stripeTicketBatchRefundService;
@@ -429,6 +432,35 @@ public class BatchJobController {
             }
         } catch (Exception e) {
             log.error("Failed to trigger manual payment confirmation email job: {}", e.getMessage(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ManualPaymentConfirmationEmailJobResponse.builder()
+                    .success(false)
+                    .message("Failed to trigger job: " + e.getMessage())
+                    .processedCount(0L)
+                    .successCount(0L)
+                    .failedCount(0L)
+                    .build());
+        }
+    }
+
+    @PostMapping("/facility-manual-payment-confirmation-email")
+    public ResponseEntity<ManualPaymentConfirmationEmailJobResponse> triggerFacilityManualPaymentConfirmationEmail(
+        @Valid @RequestBody FacilityManualPaymentConfirmationEmailJobRequest request
+    ) {
+        try {
+            log.info(
+                "Facility MP confirmation email - tenantId: {}, paymentRequestId: {}, recipientEmail: {}",
+                request.getTenantId(),
+                request.getPaymentRequestId(),
+                request.getRecipientEmail()
+            );
+            ManualPaymentConfirmationEmailJobResponse response = facilityManualPaymentConfirmationEmailJobService.trigger(request);
+            if (Boolean.TRUE.equals(response.getSuccess())) {
+                return ResponseEntity.accepted().body(response);
+            }
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+        } catch (Exception e) {
+            log.error("Failed to trigger facility MP confirmation email job: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(ManualPaymentConfirmationEmailJobResponse.builder()
                     .success(false)

@@ -124,9 +124,14 @@ public class FacilityBookingNotificationEmailJobService {
             "<p><strong>Organization:</strong> " +
             esc(request.getOrganizationName()) +
             "</p>" +
-            "<p><strong>Space ID:</strong> " +
-            request.getFacilitySpaceId() +
+            "<p><strong>Space:</strong> " +
+            (request.getSpaceName() != null && !request.getSpaceName().isBlank()
+                ? esc(request.getSpaceName())
+                : ("#" + request.getFacilitySpaceId())) +
             "</p>" +
+            (request.getSpaceAddressText() != null && !request.getSpaceAddressText().isBlank()
+                ? "<p><strong>Location:</strong> " + esc(request.getSpaceAddressText().trim()) + "</p>"
+                : "") +
             "<p><strong>When:</strong> " +
             esc(request.getStartAt()) +
             " → " +
@@ -135,6 +140,11 @@ public class FacilityBookingNotificationEmailJobService {
             "<p><strong>Purpose:</strong> " +
             esc(request.getPurpose()) +
             "</p>" +
+            (!blank(request.getManualPaymentMethodType())
+                ? "<p><strong>Payment method:</strong> " +
+                    esc(manualPaymentMethodLabel(request.getManualPaymentMethodType())) +
+                    "</p>"
+                : "") +
             "<p><strong>Quote / Deposit:</strong> " +
             request.getQuotedAmount() +
             " / " +
@@ -144,6 +154,19 @@ public class FacilityBookingNotificationEmailJobService {
             "</p>" +
             "</body></html>"
         );
+    }
+
+    private static String manualPaymentMethodLabel(String code) {
+        if (blank(code)) return "";
+        return switch (code.trim().toUpperCase()) {
+            case "ZELLE_MANUAL" -> "Zelle";
+            case "VENMO_MANUAL" -> "Venmo";
+            case "CASH_APP_MANUAL" -> "Cash App";
+            case "CASH" -> "Cash";
+            case "CHECK" -> "Check";
+            case "OTHER_MANUAL" -> "Other";
+            default -> code.trim();
+        };
     }
 
     private ContactFormEmailJobResponse finish(Long executionId, boolean sent, String error) {
