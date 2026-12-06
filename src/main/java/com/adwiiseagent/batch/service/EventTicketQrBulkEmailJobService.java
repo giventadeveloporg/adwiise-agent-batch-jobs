@@ -139,6 +139,7 @@ public class EventTicketQrBulkEmailJobService {
                 one.setTicketTransactionId(transactionId);
                 one.setRecipientEmail(email);
                 one.setEmailHostUrlPrefix(request.getEmailHostUrlPrefix());
+                one.setTemplateId(request.getTemplateId());
 
                 try {
                     SendOutcome outcome = ticketConfirmationEmailJobService.sendAllowingResend(one);

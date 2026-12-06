@@ -12,9 +12,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -30,6 +32,7 @@ public class EmailContentBuilderService {
     private final S3Service s3Service;
     private final TenantSettingsRepository tenantSettingsRepository;
     private final CacheManager cacheManager;
+    private final JdbcTemplate jdbcTemplate;
 
     /**
      * Build email content from template.
@@ -176,6 +179,71 @@ public class EmailContentBuilderService {
                 tenantId, e.getMessage(), e);
             return "";
         }
+    }
+
+    /**
+     * Get tenant logo image URL from tenant settings (for {{LOGO_URL}} replacement).
+     */
+    public String getTenantLogoImageUrl(String tenantId) {
+        if (tenantId == null || tenantId.isEmpty()) {
+            return "";
+        }
+        try {
+            return tenantSettingsRepository
+                .findByTenantId(tenantId)
+                .map(tenantSettings -> {
+                    String logoImageUrl = tenantSettings.getLogoImageUrl();
+                    return logoImageUrl != null && !logoImageUrl.isEmpty() ? logoImageUrl : "";
+                })
+                .orElse("");
+        } catch (Exception e) {
+            log.error("Error getting tenant logo image URL for tenant {}: {}",
+                tenantId, e.getMessage(), e);
+            return "";
+        }
+    }
+
+    /**
+     * Get event email header image URL from event_details.
+     *
+     * @param eventId the event ID
+     * @return the header image URL, or empty string if not available
+     */
+    public String getEventEmailHeaderImageUrl(Long eventId) {
+        if (eventId == null) {
+            return "";
+        }
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT email_header_image_url FROM event_details WHERE id = ?",
+                eventId
+            );
+            if (rows.isEmpty()) {
+                log.debug("Event {} not found when resolving email header image", eventId);
+                return "";
+            }
+            Object value = rows.get(0).get("email_header_image_url");
+            if (value == null) {
+                return "";
+            }
+            String headerImageUrl = String.valueOf(value).trim();
+            return headerImageUrl.isEmpty() ? "" : headerImageUrl;
+        } catch (Exception e) {
+            log.error("Error getting event email header image URL for event {}: {}",
+                eventId, e.getMessage(), e);
+            return "";
+        }
+    }
+
+    /**
+     * Resolve header image for event-scoped emails: event header first, then tenant header.
+     */
+    public String resolveEventOrTenantEmailHeaderImageUrl(Long eventId, String tenantId) {
+        String eventHeader = getEventEmailHeaderImageUrl(eventId);
+        if (eventHeader != null && !eventHeader.isEmpty()) {
+            return eventHeader;
+        }
+        return getTenantEmailHeaderImageUrl(tenantId);
     }
 
     /**
@@ -468,8 +536,8 @@ public class EmailContentBuilderService {
         StringBuilder fullHtml = new StringBuilder();
         fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
 
-        // Header image
-        String headerImageUrl = getTenantEmailHeaderImageUrl(tenantId);
+        // Header image: prefer event flyer/header, then tenant fallback
+        String headerImageUrl = resolveEventOrTenantEmailHeaderImageUrl(request.getEventId(), tenantId);
         if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
             fullHtml.append("<div style='text-align: center; margin-bottom: 20px;'>")
                 .append("<img src='")
@@ -610,8 +678,8 @@ public class EmailContentBuilderService {
         StringBuilder fullHtml = new StringBuilder();
         fullHtml.append("<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body>");
 
-        // Header image
-        String headerImageUrl = getTenantEmailHeaderImageUrl(tenantId);
+        // Header image: prefer event flyer/header, then tenant fallback
+        String headerImageUrl = resolveEventOrTenantEmailHeaderImageUrl(request.getEventId(), tenantId);
         if (headerImageUrl != null && !headerImageUrl.isEmpty()) {
             fullHtml.append("<div style='text-align: center; margin-bottom: 20px;'>")
                 .append("<img src='")

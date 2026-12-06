@@ -25,4 +25,10 @@ public class EventTicketQrBulkEmailRequest {
      */
     @NotBlank(message = "emailHostUrlPrefix is required")
     private String emailHostUrlPrefix;
+
+    /**
+     * Optional promotion email template id (EVENT_PROMOTION).
+     * When set, ticket emails use the template for header/footer/subject/from branding wrap.
+     */
+    private Long templateId;
 }

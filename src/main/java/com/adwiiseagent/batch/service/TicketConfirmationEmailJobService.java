@@ -1,8 +1,10 @@
 package com.adwiiseagent.batch.service;
 
 import com.adwiiseagent.batch.domain.BatchJobExecution;
+import com.adwiiseagent.batch.domain.PromotionEmailTemplate;
 import com.adwiiseagent.batch.dto.TicketConfirmationEmailJobRequest;
 import com.adwiiseagent.batch.dto.TicketConfirmationEmailJobResponse;
+import com.adwiiseagent.batch.repository.PromotionEmailTemplateRepository;
 import com.adwiiseagent.batch.service.TicketConfirmationEmailContentBuilder.TicketConfirmationEmailContent;
 import com.adwiiseagent.batch.service.TicketConfirmationEmailContentBuilder.TicketLine;
 import java.math.BigDecimal;
@@ -47,6 +49,8 @@ public class TicketConfirmationEmailJobService {
     private final EmailService emailService;
     private final S3Service s3Service;
     private final TicketConfirmationEmailContentBuilder contentBuilder;
+    private final EmailContentBuilderService emailContentBuilderService;
+    private final PromotionEmailTemplateRepository promotionEmailTemplateRepository;
     private final JdbcTemplate jdbcTemplate;
     private final Environment environment;
     private final ObjectProvider<JwtEncoder> jwtEncoderProvider;
@@ -224,6 +228,35 @@ public class TicketConfirmationEmailJobService {
             ticketNumber = "TKTN" + request.getTicketTransactionId();
         }
 
+        String fromEmail = stringValue(event.get("from_email"));
+        if (fromEmail == null || fromEmail.isBlank()) {
+            fromEmail = tenantFromEmail(tenantId);
+        }
+        String eventName = stringValue(event.get("title"));
+        String subject = "Your Event Ticket for " + (eventName == null ? "" : eventName);
+
+        // Optional promotion template branding wrap (header / footer / subject / from)
+        PromotionEmailTemplate brandingTemplate = resolveBrandingTemplate(request.getTemplateId(), tenantId);
+        if (brandingTemplate != null) {
+            if (brandingTemplate.getHeaderImageUrl() != null && !brandingTemplate.getHeaderImageUrl().isBlank()) {
+                headerImageUrl = brandingTemplate.getHeaderImageUrl().trim();
+            }
+            if (brandingTemplate.getFooterHtml() != null && !brandingTemplate.getFooterHtml().isBlank()) {
+                String templateFooter = brandingTemplate.getFooterHtml();
+                String logoUrl = emailContentBuilderService.getTenantLogoImageUrl(tenantId);
+                if (logoUrl != null && !logoUrl.isBlank()) {
+                    templateFooter = templateFooter.replace("{{LOGO_URL}}", logoUrl);
+                }
+                footerHtml = templateFooter;
+            }
+            if (brandingTemplate.getSubject() != null && !brandingTemplate.getSubject().isBlank()) {
+                subject = brandingTemplate.getSubject().trim();
+            }
+            if (brandingTemplate.getFromEmail() != null && !brandingTemplate.getFromEmail().isBlank()) {
+                fromEmail = brandingTemplate.getFromEmail().trim();
+            }
+        }
+
         String html = contentBuilder.build(
             new TicketConfirmationEmailContent(
                 headerImageUrl,
@@ -243,18 +276,13 @@ public class TicketConfirmationEmailJobService {
             )
         );
 
-        String fromEmail = stringValue(event.get("from_email"));
-        if (fromEmail == null || fromEmail.isBlank()) {
-            fromEmail = tenantFromEmail(tenantId);
-        }
         Map<String, String> headers = new HashMap<>();
         headers.put("List-Unsubscribe", "<mailto:unsubscribe@yourdomain.com>, <" + unsubscribeLink + ">");
-        String eventName = stringValue(event.get("title"));
         emailService.sendEmail(
             fromEmail,
             null,
             request.getRecipientEmail(),
-            "Your Event Ticket for " + (eventName == null ? "" : eventName),
+            subject,
             html,
             true,
             headers
@@ -326,7 +354,43 @@ public class TicketConfirmationEmailJobService {
         return items;
     }
 
+    /**
+     * Resolve optional promotion template for branding wrap. Soft-fails (null) when missing/invalid.
+     */
+    private PromotionEmailTemplate resolveBrandingTemplate(Long templateId, String tenantId) {
+        if (templateId == null || tenantId == null || tenantId.isBlank()) {
+            return null;
+        }
+        try {
+            return promotionEmailTemplateRepository
+                .findByIdAndTenantId(templateId, tenantId)
+                .orElseGet(() -> {
+                    log.warn(
+                        "Ticket email branding template {} not found for tenant {}; using event/tenant defaults",
+                        templateId,
+                        tenantId
+                    );
+                    return null;
+                });
+        } catch (Exception e) {
+            log.warn(
+                "Failed to load ticket email branding template {} for tenant {}: {}",
+                templateId,
+                tenantId,
+                e.getMessage()
+            );
+            return null;
+        }
+    }
+
     private String footerHtml(String s3BaseUrl, String profilePrefix, String tenantId) {
+        // Prefer tenant_settings.emailFooterHtmlUrl (same source as manual-payment emails)
+        String tenantFooterHtml = emailContentBuilderService.getTenantEmailFooterHtml(tenantId);
+        if (tenantFooterHtml != null && !tenantFooterHtml.isEmpty()) {
+            return tenantFooterHtml;
+        }
+
+        // Fallback: convention S3 path used by older ticket email deployments
         String tenantIdPath = tenantId != null ? tenantId : "tenant_demo_001";
         String footerHtmlS3Url = String.format(
             "%s/%s/events/tenantId/%s/email-templates/email_footer.html",
@@ -334,15 +398,19 @@ public class TicketConfirmationEmailJobService {
             profilePrefix,
             tenantIdPath
         );
-        String logoS3Url = String.format(
+        String conventionLogoS3Url = String.format(
             "%s/%s/events/tenantId/%s/email-templates/email_footer_logo.png",
             s3BaseUrl,
             profilePrefix,
             tenantIdPath
         );
+        String logoUrl = emailContentBuilderService.getTenantLogoImageUrl(tenantId);
+        if (logoUrl == null || logoUrl.isEmpty()) {
+            logoUrl = conventionLogoS3Url;
+        }
         try {
             String footerHtml = s3Service.downloadHtmlFromUrl(footerHtmlS3Url);
-            return footerHtml == null ? "" : footerHtml.replace("{{LOGO_URL}}", logoS3Url);
+            return footerHtml == null ? "" : footerHtml.replace("{{LOGO_URL}}", logoUrl);
         } catch (Exception e) {
             log.debug("Ticket email footer was not loaded from {}: {}", footerHtmlS3Url, e.getMessage());
             return "";

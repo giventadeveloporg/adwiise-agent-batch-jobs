@@ -24,4 +24,10 @@ public class TicketConfirmationEmailJobRequest {
 
     @NotBlank
     private String emailHostUrlPrefix;
+
+    /**
+     * Optional promotion email template id for branding wrap (header/footer/subject/from).
+     * Ticket QR body remains built-in regardless of template.
+     */
+    private Long templateId;
 }
