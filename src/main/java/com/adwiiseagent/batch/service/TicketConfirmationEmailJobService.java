@@ -210,7 +210,13 @@ public class TicketConfirmationEmailJobService {
         String tenantId = request.getTenantId();
         String profilePrefix = activeProfilePrefix();
         String s3BaseUrl = s3BaseUrl();
-        String headerImageUrl = stringValue(event.get("email_header_image_url"));
+        // Same tenant-scoped chain as the manual payment emails: event header -> email header
+        // media -> event flyer -> home page hero image -> tenant email header. The convention
+        // S3 path below stays as the last resort so existing setups keep working.
+        String headerImageUrl = emailContentBuilderService.resolveEventOrTenantEmailHeaderImageUrl(
+            request.getEventId(),
+            tenantId
+        );
         if (headerImageUrl == null || headerImageUrl.isBlank()) {
             headerImageUrl = String.format(
                 "%s/%s/events/tenantId/%s/event-id/%d/tickets/email-templates/email_header_image.jpeg",
