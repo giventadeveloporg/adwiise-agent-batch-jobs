@@ -270,6 +270,11 @@ public class EmailContentBuilderService {
         return getEventMediaFileUrlByFlag(eventId, tenantId, "event_flyer");
     }
 
+    /** Event media flagged as home page hero image, limited to {@code tenantId} when given. */
+    public String getEventHomePageHeroImageUrl(Long eventId, String tenantId) {
+        return getEventMediaFileUrlByFlag(eventId, tenantId, "is_home_page_hero_image");
+    }
+
     private String getEventMediaFileUrlByFlag(Long eventId, String tenantId, String booleanColumn) {
         if (eventId == null || booleanColumn == null || booleanColumn.isBlank()) {
             return "";
@@ -277,7 +282,8 @@ public class EmailContentBuilderService {
         // Whitelist column names to avoid SQL injection via identifiers
         if (!"is_email_header_image".equals(booleanColumn)
             && !"event_flyer".equals(booleanColumn)
-            && !"is_hero_image".equals(booleanColumn)) {
+            && !"is_hero_image".equals(booleanColumn)
+            && !"is_home_page_hero_image".equals(booleanColumn)) {
             return "";
         }
         try {
@@ -308,7 +314,8 @@ public class EmailContentBuilderService {
     /**
      * Resolve header image for event-scoped emails using only real stored URLs
      * (no invented convention S3 paths that 404).
-     * Order: event_details → is_email_header_image → event_flyer → tenant settings.
+     * Order: event_details → is_email_header_image → event_flyer → is_home_page_hero_image
+     * → tenant settings.
      * Every lookup is limited to {@code tenantId}, so a media row wrongly linked to another
      * tenant's event can never become this tenant's email header.
      */
@@ -324,6 +331,10 @@ public class EmailContentBuilderService {
         String flyer = getEventFlyerImageUrl(eventId, tenantId);
         if (flyer != null && !flyer.isEmpty()) {
             return flyer;
+        }
+        String homePageHero = getEventHomePageHeroImageUrl(eventId, tenantId);
+        if (homePageHero != null && !homePageHero.isEmpty()) {
+            return homePageHero;
         }
         return getTenantEmailHeaderImageUrl(tenantId);
     }
