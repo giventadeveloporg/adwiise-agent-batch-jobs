@@ -208,14 +208,29 @@ public class EmailContentBuilderService {
      * @return the header image URL, or empty string if not available
      */
     public String getEventEmailHeaderImageUrl(Long eventId) {
+        return getEventEmailHeaderImageUrl(eventId, null);
+    }
+
+    /**
+     * Same as {@link #getEventEmailHeaderImageUrl(Long)}, but only when the event belongs to
+     * {@code tenantId} (when given), so one tenant's email never shows another tenant's image.
+     */
+    public String getEventEmailHeaderImageUrl(Long eventId, String tenantId) {
         if (eventId == null) {
             return "";
         }
         try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT email_header_image_url FROM event_details WHERE id = ?",
-                eventId
-            );
+            boolean byTenant = tenantId != null && !tenantId.isBlank();
+            List<Map<String, Object>> rows = byTenant
+                ? jdbcTemplate.queryForList(
+                    "SELECT email_header_image_url FROM event_details WHERE id = ? AND tenant_id = ?",
+                    eventId,
+                    tenantId
+                )
+                : jdbcTemplate.queryForList(
+                    "SELECT email_header_image_url FROM event_details WHERE id = ?",
+                    eventId
+                );
             if (rows.isEmpty()) {
                 log.debug("Event {} not found when resolving email header image", eventId);
                 return "";
@@ -237,15 +252,25 @@ public class EmailContentBuilderService {
      * Event media flagged as email header image (flyer/header upload on the event).
      */
     public String getEventMediaEmailHeaderImageUrl(Long eventId) {
-        return getEventMediaFileUrlByFlag(eventId, "is_email_header_image");
+        return getEventMediaEmailHeaderImageUrl(eventId, null);
+    }
+
+    /** Event media flagged as email header image, limited to {@code tenantId} when given. */
+    public String getEventMediaEmailHeaderImageUrl(Long eventId, String tenantId) {
+        return getEventMediaFileUrlByFlag(eventId, tenantId, "is_email_header_image");
     }
 
     /** Event media flagged as event flyer. */
     public String getEventFlyerImageUrl(Long eventId) {
-        return getEventMediaFileUrlByFlag(eventId, "event_flyer");
+        return getEventFlyerImageUrl(eventId, null);
     }
 
-    private String getEventMediaFileUrlByFlag(Long eventId, String booleanColumn) {
+    /** Event media flagged as event flyer, limited to {@code tenantId} when given. */
+    public String getEventFlyerImageUrl(Long eventId, String tenantId) {
+        return getEventMediaFileUrlByFlag(eventId, tenantId, "event_flyer");
+    }
+
+    private String getEventMediaFileUrlByFlag(Long eventId, String tenantId, String booleanColumn) {
         if (eventId == null || booleanColumn == null || booleanColumn.isBlank()) {
             return "";
         }
@@ -256,12 +281,15 @@ public class EmailContentBuilderService {
             return "";
         }
         try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT file_url FROM event_media WHERE event_id = ? AND COALESCE("
-                    + booleanColumn
-                    + ", false) = true AND file_url IS NOT NULL AND btrim(file_url) <> '' ORDER BY id ASC LIMIT 1",
-                eventId
-            );
+            boolean byTenant = tenantId != null && !tenantId.isBlank();
+            String sql = "SELECT file_url FROM event_media WHERE event_id = ?"
+                + (byTenant ? " AND tenant_id = ?" : "")
+                + " AND COALESCE("
+                + booleanColumn
+                + ", false) = true AND file_url IS NOT NULL AND btrim(file_url) <> '' ORDER BY id ASC LIMIT 1";
+            List<Map<String, Object>> rows = byTenant
+                ? jdbcTemplate.queryForList(sql, eventId, tenantId)
+                : jdbcTemplate.queryForList(sql, eventId);
             if (rows.isEmpty()) {
                 return "";
             }
@@ -281,17 +309,19 @@ public class EmailContentBuilderService {
      * Resolve header image for event-scoped emails using only real stored URLs
      * (no invented convention S3 paths that 404).
      * Order: event_details → is_email_header_image → event_flyer → tenant settings.
+     * Every lookup is limited to {@code tenantId}, so a media row wrongly linked to another
+     * tenant's event can never become this tenant's email header.
      */
     public String resolveEventOrTenantEmailHeaderImageUrl(Long eventId, String tenantId) {
-        String eventHeader = getEventEmailHeaderImageUrl(eventId);
+        String eventHeader = getEventEmailHeaderImageUrl(eventId, tenantId);
         if (eventHeader != null && !eventHeader.isEmpty()) {
             return eventHeader;
         }
-        String mediaHeader = getEventMediaEmailHeaderImageUrl(eventId);
+        String mediaHeader = getEventMediaEmailHeaderImageUrl(eventId, tenantId);
         if (mediaHeader != null && !mediaHeader.isEmpty()) {
             return mediaHeader;
         }
-        String flyer = getEventFlyerImageUrl(eventId);
+        String flyer = getEventFlyerImageUrl(eventId, tenantId);
         if (flyer != null && !flyer.isEmpty()) {
             return flyer;
         }
