@@ -340,7 +340,7 @@ public class EmailContentBuilderService {
     }
 
     /**
-     * Facility space header, then tenant email header.
+     * Facility space header → tenant facility-rentals hero → tenant email header.
      */
     public String resolveFacilityOrTenantEmailHeaderImageUrl(Long facilitySpaceId, String tenantId) {
         if (facilitySpaceId != null) {
@@ -363,7 +363,36 @@ public class EmailContentBuilderService {
                     facilitySpaceId, e.getMessage(), e);
             }
         }
+        String facilityHero = getTenantFacilityRentalsHeroImageUrl(tenantId);
+        if (facilityHero != null && !facilityHero.isEmpty()) {
+            return facilityHero;
+        }
         return getTenantEmailHeaderImageUrl(tenantId);
+    }
+
+    /** Shared campus/facility rentals hero from tenant_settings (nullable-safe). */
+    public String getTenantFacilityRentalsHeroImageUrl(String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return null;
+        }
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT facility_rentals_hero_image_url FROM tenant_settings WHERE tenant_id = ?",
+                tenantId
+            );
+            if (!rows.isEmpty()) {
+                Object value = rows.get(0).get("facility_rentals_hero_image_url");
+                if (value != null) {
+                    String url = String.valueOf(value).trim();
+                    if (!url.isEmpty()) {
+                        return url;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.error("Error getting facility rentals hero for tenant {}: {}", tenantId, e.getMessage(), e);
+        }
+        return null;
     }
 
     /** Full-bleed header image for transactional emails (edge-to-edge width). */
