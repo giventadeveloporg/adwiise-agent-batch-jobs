@@ -127,7 +127,10 @@ public class PromotionTestEmailJobService {
             String bodyHtml = emailContent.get("bodyHtml");
 
             processedCount = 1L;
-            emailService.sendEmail(template.getFromEmail(), null, request.getRecipientEmail(), subject, bodyHtml, true);
+            String replyTo = request.getReplyToEmail() != null && !request.getReplyToEmail().isBlank()
+                ? request.getReplyToEmail().trim()
+                : null;
+            emailService.sendEmail(template.getFromEmail(), replyTo, request.getRecipientEmail(), subject, bodyHtml, true);
 
             successCount = 1L;
             batchJobExecutionService.completeJobExecution(

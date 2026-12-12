@@ -28,6 +28,13 @@ public class PromotionTestEmailJobRequest {
     private String recipientEmail;
 
     /**
+     * Optional Reply-To address (e.g. the website visitor for contact-form notifications).
+     */
+    @Email
+    @Size(max = 255)
+    private String replyToEmail;
+
+    /**
      * Optional metadata for auditing/logging.
      */
     private Long submittedAtEpochMillis;
